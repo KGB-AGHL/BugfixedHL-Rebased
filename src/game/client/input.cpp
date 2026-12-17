@@ -612,20 +612,10 @@ static bool IsExplosiveOrMeleeWeapon()
 {
 	return false;
 }
-/*static bool IsExplosiveOrMeleeWeapon()
-{
-	if (gHUD.m_Ammo.m_pWeapon)
-	{
-		int id = gHUD.m_Ammo.m_pWeapon->iId;
-		if (id == 1 || id == 11 || id == 12 || id == 13 || id == 14) // Crowbar, Grenade, Satchel, Tripmine, Snark
-			return true;
-	}
-	return false;
-}*/
 
 bool IsBotPracticeServer()
 {
-	return true; // يعمل الآن أونلاين وعلى الجميع (البوتات والأصدقاء)
+	return true;
 }
 
 static float AngleDelta(float to, float from)
@@ -647,7 +637,7 @@ static void CalcTargetAngles(Vector src, Vector dst, Vector &angles)
 	angles[2] = 0.0f;
 }
 
-// الوضع 1: Silent Magnet (الشاشة ثابتة)
+// الوضع 1: Silent Magnet (متوافق مع WHBlocker للأهداف المرئية + دعم Gauss attack2)
 static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 {
 	cl_entity_t *pLocal = gEngfuncs.GetLocalPlayer();
@@ -674,7 +664,7 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 		if (!ent || !ent->player)
 			continue;
 
-		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 100)
+		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 30)
 			continue;
 		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
 			continue;
@@ -709,7 +699,7 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 				pmtrace_t tr;
 				gEngfuncs.pEventAPI->EV_SetTraceHull(2);
 				gEngfuncs.pEventAPI->EV_PlayerTrace(eyePos, bodyPoints[p], PM_WORLD_ONLY | PM_GLASS_IGNORE, -1, &tr);
-				if (tr.fraction < 0.98f)
+				if (tr.fraction < 0.95f)
 					continue;
 
 				bestDist = perpDistance;
@@ -722,7 +712,7 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 	return found;
 }
 
-// الوضع 2: Smooth Practice Aim (معدّل من practice_aim_input.cpp ليعمل أونلاين وعلى الجميع)
+// الوضع 2: Smooth Practice Aim (يعمل أونلاين وعلى الجميع)
 static void ApplyPracticeAim(float frametime, Vector &viewangles)
 {
 	static Vector lastAngles;
@@ -752,7 +742,7 @@ static void ApplyPracticeAim(float frametime, Vector &viewangles)
 		cl_entity_t *ent = gEngfuncs.GetEntityByIndex(i);
 		if (!ent || i == pLocal->index || !ent->player)
 			continue;
-		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 10)
+		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 30)
 			continue;
 		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
 			continue;
@@ -785,7 +775,7 @@ static void ApplyPracticeAim(float frametime, Vector &viewangles)
 		pmtrace_t tr;
 		gEngfuncs.pEventAPI->EV_SetTraceHull(2);
 		gEngfuncs.pEventAPI->EV_PlayerTrace(eyePos, target, PM_WORLD_ONLY | PM_GLASS_IGNORE, -1, &tr);
-		if (tr.fraction < 0.98f)
+		if (tr.fraction < 0.95f)
 			continue;
 
 		bestDist = dist;
@@ -914,6 +904,11 @@ void CL_DLLEXPORT CL_CreateMove(float frametime, struct usercmd_s *cmd, int acti
 
 	if (g_iAlive)
 	{
+		static bool wasAttack2Down = false;
+		bool isAttack2Down = (cmd->buttons & IN_ATTACK2) != 0;
+		bool releasedAttack2 = (wasAttack2Down && !isAttack2Down);
+		wasAttack2Down = isAttack2Down;
+
 		int mode = cl_aim_mode.GetInt();
 
 		// تشغيل الوضع 2 (Smooth Practice Aim)
@@ -923,7 +918,10 @@ void CL_DLLEXPORT CL_CreateMove(float frametime, struct usercmd_s *cmd, int acti
 		VectorCopy(viewangles, cmd->viewangles);
 		VectorCopy(viewangles, oldangles);
 
-		if ((cmd->buttons & IN_ATTACK) && !IsExplosiveOrMeleeWeapon())
+		// يعمل مع attack1، ومع attack2 أثناء الشحن ولحظة إفلات الزر (مثل الـ Gauss)
+		bool isFiring = (cmd->buttons & IN_ATTACK) || isAttack2Down || releasedAttack2;
+
+		if (isFiring && !IsExplosiveOrMeleeWeapon())
 		{
 			// تشغيل الوضع 1 (Silent Magnet)
 			if (mode == 1)
