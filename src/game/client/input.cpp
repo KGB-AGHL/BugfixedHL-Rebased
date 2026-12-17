@@ -608,17 +608,11 @@ void CL_AdjustAngles(float frametime, float *viewangles)
 	if (viewangles[ROLL] < -50)
 		viewangles[ROLL] = -50;
 }
-
-static void CalcTargetAngles(Vector src, Vector dst, Vector &angles)
-{
-	Vector delta = dst - src;
-	float hyp = sqrtf(delta[0] * delta[0] + delta[1] * delta[1]);
-	angles[0] = -atan2f(delta[2], hyp) * (180.0f / 3.14159265f);
-	angles[1] = atan2f(delta[1], delta[0]) * (180.0f / 3.14159265f);
-	angles[2] = 0.0f;
-}
-
 static bool IsExplosiveOrMeleeWeapon()
+{
+	return false;
+}
+/*static bool IsExplosiveOrMeleeWeapon()
 {
 	if (gHUD.m_Ammo.m_pWeapon)
 	{
@@ -627,7 +621,7 @@ static bool IsExplosiveOrMeleeWeapon()
 			return true;
 	}
 	return false;
-}
+}*/
 
 bool IsBotPracticeServer()
 {
