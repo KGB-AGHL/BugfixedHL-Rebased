@@ -655,6 +655,8 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 	float bestDist = cl_magnet_radius.GetFloat();
 	bool found = false;
 
+	int dbg_msg = 0, dbg_solid = 0, dbg_move = 0, dbg_team = 0, dbg_orig = 0, dbg_wall = 0, dbg_ok = 0;
+
 	for (int i = 1; i <= gEngfuncs.GetMaxClients(); i++)
 	{
 		if (i == pLocal->index)
@@ -664,20 +666,15 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 		if (!ent || !ent->player)
 			continue;
 
-		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 30)
-			continue;
-		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
-			continue;
-		if (ent->curstate.movetype == MOVETYPE_NONE || ent->curstate.movetype == MOVETYPE_NOCLIP)
-			continue;
-		if (pLocal->curstate.team != 0 && ent->curstate.team == pLocal->curstate.team)
-			continue;
+		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 30) { dbg_msg++; continue; }
+		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW)) { dbg_solid++; continue; }
+		if (ent->curstate.movetype == MOVETYPE_NONE || ent->curstate.movetype == MOVETYPE_NOCLIP) { dbg_move++; continue; }
+		if (pLocal->curstate.team != 0 && ent->curstate.team == pLocal->curstate.team) { dbg_team++; continue; }
 
 		Vector entOrigin = ent->origin;
 		if (entOrigin.Length() < 1.0f)
 			entOrigin = ent->curstate.origin;
-		if (entOrigin.Length() < 1.0f)
-			continue;
+		if (entOrigin.Length() < 1.0f) { dbg_orig++; continue; }
 
 		Vector bodyPoints[2];
 		bodyPoints[0] = entOrigin + Vector(0, 0, 16.0f);
@@ -699,14 +696,22 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 				pmtrace_t tr;
 				gEngfuncs.pEventAPI->EV_SetTraceHull(2);
 				gEngfuncs.pEventAPI->EV_PlayerTrace(eyePos, bodyPoints[p], PM_WORLD_ONLY | PM_GLASS_IGNORE, -1, &tr);
-				if (tr.fraction < 0.95f)
-					continue;
+				if (tr.fraction < 0.95f) { dbg_wall++; continue; }
 
 				bestDist = perpDistance;
 				CalcTargetAngles(eyePos, bodyPoints[p], outAimAngles);
 				found = true;
+				dbg_ok++;
 			}
 		}
+	}
+
+	static float nextPrint = 0.0f;
+	if (gEngfuncs.GetClientTime() >= nextPrint)
+	{
+		nextPrint = gEngfuncs.GetClientTime() + 0.5f;
+		gEngfuncs.Con_Printf("[WHB] msg=%d solid=%d move=%d team=%d orig=%d wall=%d ok=%d\n",
+			dbg_msg, dbg_solid, dbg_move, dbg_team, dbg_orig, dbg_wall, dbg_ok);
 	}
 
 	return found;
