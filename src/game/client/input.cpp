@@ -674,7 +674,7 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 		if (!ent || !ent->player)
 			continue;
 
-		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 10)
+		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 100)
 			continue;
 		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
 			continue;
