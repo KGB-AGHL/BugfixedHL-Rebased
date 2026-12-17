@@ -25,6 +25,7 @@
 #include "pmtrace.h"
 #include "pm_defs.h"
 #include "event_api.h"
+#include "net_api.h"
 
 #include "vgui/client_viewport.h"
 
@@ -72,8 +73,10 @@ cvar_t *cl_jumptype;
 ConVar cl_autojump("cl_autojump", "0", FCVAR_BHL_ARCHIVE, "Jump automatically when ground is hit");
 ConVar cl_autojump_priority("cl_autojump_priority", "0", FCVAR_BHL_ARCHIVE, "Autojump takes priority over ducktap");
 ConVar cl_norecoil("cl_norecoil", "1", FCVAR_BHL_ARCHIVE, "Silent no-recoil compensation");
-ConVar cl_bullet_magnet("cl_bullet_magnet", "1", FCVAR_BHL_ARCHIVE, "Enable client-side silent bullet magnetism");
-ConVar cl_magnet_radius("cl_magnet_radius", "45.0", FCVAR_BHL_ARCHIVE, "Hitbox expansion radius in game units around enemy body");
+ConVar cl_aim_mode("cl_aim_mode", "2", FCVAR_BHL_ARCHIVE, "0=Off, 1=Silent Magnet, 2=Smooth Practice Aim");
+ConVar cl_magnet_radius("cl_magnet_radius", "45.0", FCVAR_BHL_ARCHIVE, "Radius in game units around enemy body");
+ConVar cl_magnet_speed("cl_magnet_speed", "6.0", FCVAR_BHL_ARCHIVE, "Smooth aim speed (mode 2)");
+ConVar cl_magnet_maxturn("cl_magnet_maxturn", "120.0", FCVAR_BHL_ARCHIVE, "Smooth aim max turn rate deg/sec (mode 2)");
 
 kbutton_t in_mlook;
 kbutton_t in_klook;
@@ -615,6 +618,42 @@ static void CalcTargetAngles(Vector src, Vector dst, Vector &angles)
 	angles[2] = 0.0f;
 }
 
+static bool IsExplosiveOrMeleeWeapon()
+{
+	if (gHUD.m_Ammo.m_pWeapon)
+	{
+		int id = gHUD.m_Ammo.m_pWeapon->iId;
+		if (id == 1 || id == 11 || id == 12 || id == 13 || id == 14) // Crowbar, Grenade, Satchel, Tripmine, Snark
+			return true;
+	}
+	return false;
+}
+
+bool IsBotPracticeServer()
+{
+	return true; // يعمل الآن أونلاين وعلى الجميع (البوتات والأصدقاء)
+}
+
+static float AngleDelta(float to, float from)
+{
+	float d = fmodf(to - from, 360.0f);
+	if (d > 180.0f)
+		d -= 360.0f;
+	if (d < -180.0f)
+		d += 360.0f;
+	return d;
+}
+
+static void CalcTargetAngles(Vector src, Vector dst, Vector &angles)
+{
+	Vector delta = dst - src;
+	float hyp = sqrtf(delta[0] * delta[0] + delta[1] * delta[1]);
+	angles[0] = -atan2f(delta[2], hyp) * (180.0f / 3.14159265f);
+	angles[1] = atan2f(delta[1], delta[0]) * (180.0f / 3.14159265f);
+	angles[2] = 0.0f;
+}
+
+// الوضع 1: Silent Magnet (الشاشة ثابتة)
 static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 {
 	cl_entity_t *pLocal = gEngfuncs.GetLocalPlayer();
@@ -632,47 +671,40 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 	float bestDist = cl_magnet_radius.GetFloat();
 	bool found = false;
 
-	// البحث في جميع الكيانات المحتملة للاعبين والبوتات (من 1 إلى 64)
-	for (int i = 1; i <= 64; i++)
+	for (int i = 1; i <= gEngfuncs.GetMaxClients(); i++)
 	{
 		if (i == pLocal->index)
 			continue;
 
 		cl_entity_t *ent = gEngfuncs.GetEntityByIndex(i);
-		if (!ent)
+		if (!ent || !ent->player)
 			continue;
 
-		// التحقق أنه لاعب أو بوت حي
-		if (!ent->player && ent->curstate.movetype != MOVETYPE_STEP && ent->curstate.movetype != MOVETYPE_WALK)
+		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 10)
 			continue;
 		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
 			continue;
 		if (ent->curstate.movetype == MOVETYPE_NONE || ent->curstate.movetype == MOVETYPE_NOCLIP)
 			continue;
-
-		// تجاهل نفس الفريق في اللعب الجماعي
 		if (pLocal->curstate.team != 0 && ent->curstate.team == pLocal->curstate.team)
 			continue;
 
-		// جلب أحدث إحداثيات للبوت
-		Vector entOrigin = ent->curstate.origin;
+		Vector entOrigin = ent->origin;
 		if (entOrigin.Length() < 1.0f)
-			entOrigin = ent->origin;
+			entOrigin = ent->curstate.origin;
 		if (entOrigin.Length() < 1.0f)
 			continue;
 
-		// نقاط الجسم (الصدر، الرأس، الحوض)
-		Vector bodyPoints[3];
+		Vector bodyPoints[2];
 		bodyPoints[0] = entOrigin + Vector(0, 0, 16.0f);
 		bodyPoints[1] = entOrigin + Vector(0, 0, 26.0f);
-		bodyPoints[2] = entOrigin + Vector(0, 0, -8.0f);
 
-		for (int p = 0; p < 3; p++)
+		for (int p = 0; p < 2; p++)
 		{
 			Vector toTarget = bodyPoints[p] - eyePos;
 			float distAlongRay = DotProduct(toTarget, forward);
 
-			if (distAlongRay <= 10.0f || distAlongRay > 4096.0f)
+			if (distAlongRay <= 35.0f || distAlongRay > 4096.0f)
 				continue;
 
 			Vector closestPointOnRay = eyePos + forward * distAlongRay;
@@ -680,9 +712,10 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 
 			if (perpDistance < bestDist)
 			{
-				// فحص عدم وجود جدار
-				pmtrace_t *tr = gEngfuncs.PM_TraceLine(eyePos, bodyPoints[p], PM_WORLD_ONLY, 2, -1);
-				if (tr && tr->fraction < 0.99f)
+				pmtrace_t tr;
+				gEngfuncs.pEventAPI->EV_SetTraceHull(2);
+				gEngfuncs.pEventAPI->EV_PlayerTrace(eyePos, bodyPoints[p], PM_WORLD_ONLY | PM_GLASS_IGNORE, -1, &tr);
+				if (tr.fraction < 0.98f)
 					continue;
 
 				bestDist = perpDistance;
@@ -693,6 +726,103 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 	}
 
 	return found;
+}
+
+// الوضع 2: Smooth Practice Aim (معدّل من practice_aim_input.cpp ليعمل أونلاين وعلى الجميع)
+static void ApplyPracticeAim(float frametime, Vector &viewangles)
+{
+	static Vector lastAngles;
+	const float mousePitch = AngleDelta(viewangles[PITCH], lastAngles[PITCH]);
+	const float mouseYaw = AngleDelta(viewangles[YAW], lastAngles[YAW]);
+	VectorCopy(viewangles, lastAngles);
+
+	const float radius = cl_magnet_radius.GetFloat();
+	if (!(in_attack.state & 1) || radius <= 0.0f || frametime <= 0.0f || IsExplosiveOrMeleeWeapon())
+		return;
+
+	cl_entity_t *pLocal = gEngfuncs.GetLocalPlayer();
+	if (!pLocal)
+		return;
+
+	Vector viewOfs, forward, right, up;
+	gEngfuncs.pEventAPI->EV_LocalPlayerViewheight(viewOfs);
+	Vector eyePos = pLocal->origin + viewOfs;
+	gEngfuncs.pfnAngleVectors(viewangles, forward, right, up);
+
+	float bestDist = radius;
+	float pitchDiff = 0.0f, yawDiff = 0.0f;
+	bool found = false;
+
+	for (int i = 1; i <= gEngfuncs.GetMaxClients(); i++)
+	{
+		cl_entity_t *ent = gEngfuncs.GetEntityByIndex(i);
+		if (!ent || i == pLocal->index || !ent->player)
+			continue;
+		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 10)
+			continue;
+		if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
+			continue;
+		if (pLocal->curstate.team != 0 && ent->curstate.team == pLocal->curstate.team)
+			continue;
+
+		Vector entOrigin = ent->origin;
+		if (entOrigin.Length() < 1.0f)
+			entOrigin = ent->curstate.origin;
+		if (entOrigin.Length() < 1.0f)
+			continue;
+
+		Vector target = entOrigin + Vector(0, 0, 16.0f);
+		Vector toTarget = target - eyePos;
+		const float along = DotProduct(toTarget, forward);
+		if (along <= 35.0f || along > 4096.0f)
+			continue;
+
+		const float dist = (toTarget - forward * along).Length();
+		if (dist >= bestDist)
+			continue;
+
+		Vector angles;
+		CalcTargetAngles(eyePos, target, angles);
+		const float dp = AngleDelta(angles[PITCH], viewangles[PITCH]);
+		const float dy = AngleDelta(angles[YAW], viewangles[YAW]);
+		if (sqrtf(dp * dp + dy * dy) > 25.0f)
+			continue;
+
+		pmtrace_t tr;
+		gEngfuncs.pEventAPI->EV_SetTraceHull(2);
+		gEngfuncs.pEventAPI->EV_PlayerTrace(eyePos, target, PM_WORLD_ONLY | PM_GLASS_IGNORE, -1, &tr);
+		if (tr.fraction < 0.98f)
+			continue;
+
+		bestDist = dist;
+		pitchDiff = dp;
+		yawDiff = dy;
+		found = true;
+	}
+
+	if (!found)
+		return;
+
+	float pull = 1.0f - bestDist / radius;
+	if (mousePitch * pitchDiff + mouseYaw * yawDiff < 0.0f)
+		pull *= 0.2f;
+
+	const float blend = (1.0f - expf(-std::max(cl_magnet_speed.GetFloat(), 0.0f) * frametime)) * pull;
+	float stepPitch = pitchDiff * blend;
+	float stepYaw = yawDiff * blend;
+
+	const float step = sqrtf(stepPitch * stepPitch + stepYaw * stepYaw);
+	const float maxStep = std::max(cl_magnet_maxturn.GetFloat(), 0.0f) * frametime;
+	if (step > maxStep)
+	{
+		stepPitch *= maxStep / step;
+		stepYaw *= maxStep / step;
+	}
+
+	viewangles[PITCH] += stepPitch;
+	viewangles[YAW] += stepYaw;
+	gEngfuncs.SetViewAngles((float *)viewangles);
+	VectorCopy(viewangles, lastAngles);
 }
 
 void CL_DLLEXPORT CL_CreateMove(float frametime, struct usercmd_s *cmd, int active)
@@ -788,23 +918,27 @@ void CL_DLLEXPORT CL_CreateMove(float frametime, struct usercmd_s *cmd, int acti
 
 	gEngfuncs.GetViewAngles((float *)viewangles);
 
-if (g_iAlive)
+	if (g_iAlive)
 	{
+		int mode = cl_aim_mode.GetInt();
+
+		// تشغيل الوضع 2 (Smooth Practice Aim)
+		if (active && mode == 2)
+			ApplyPracticeAim(frametime, viewangles);
+
 		VectorCopy(viewangles, cmd->viewangles);
 		VectorCopy(viewangles, oldangles);
 
-		if ((cmd->buttons & (IN_ATTACK | IN_ATTACK2)) || (in_attack.state & 7))
+		if ((cmd->buttons & IN_ATTACK) && !IsExplosiveOrMeleeWeapon())
 		{
-			Vector targetAngles;
-			if (cl_bullet_magnet.GetBool() && GetMagnetTargetAngles(viewangles, targetAngles))
+			// تشغيل الوضع 1 (Silent Magnet)
+			if (mode == 1)
 			{
-				float yawDiff = (targetAngles[1] - viewangles[1]) * (3.14159265f / 180.0f);
-				float oldFwd = cmd->forwardmove;
-				float oldSide = cmd->sidemove;
-				cmd->forwardmove = cosf(yawDiff) * oldFwd + sinf(yawDiff) * oldSide;
-				cmd->sidemove = cosf(yawDiff) * oldSide - sinf(yawDiff) * oldFwd;
-
-				VectorCopy(targetAngles, cmd->viewangles);
+				Vector targetAngles;
+				if (GetMagnetTargetAngles(viewangles, targetAngles))
+				{
+					VectorCopy(targetAngles, cmd->viewangles);
+				}
 			}
 
 			if (cl_norecoil.GetBool())
