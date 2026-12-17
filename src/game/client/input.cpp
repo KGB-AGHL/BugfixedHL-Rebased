@@ -719,8 +719,9 @@ static void ApplyPracticeAim(float frametime, Vector &viewangles)
 	VectorCopy(viewangles, lastAngles);
 
 	const float radius = cl_magnet_radius.GetFloat();
-	if (!(in_attack.state & 1) || radius <= 0.0f || frametime <= 0.0f || IsExplosiveOrMeleeWeapon())
-		return;
+	bool isAttacking = (in_attack.state & 1) || (in_attack2.state & 1);
+	if (!isAttacking || radius <= 0.0f || frametime <= 0.0f || IsExplosiveOrMeleeWeapon())
+   		return;
 
 	cl_entity_t *pLocal = gEngfuncs.GetLocalPlayer();
 	if (!pLocal)
