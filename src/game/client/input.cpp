@@ -27,6 +27,8 @@
 #include "event_api.h"
 #include "net_api.h"
 
+#include "hud/ammo.h"
+
 #include "vgui/client_viewport.h"
 
 extern int g_iAlive;
@@ -618,8 +620,7 @@ void CL_AdjustAngles(float frametime, float *viewangles)
 // دالة مساعدة لمعرفة رقم السلاح الحالي بأمان في BugfixedHL-Rebased
 static int GetCurrentWeaponId()
 {
-	WEAPON *pWeapon = gHUD.m_Ammo.m_pWeapon; // إذا ظهر خطأ ترجمة هنا، استبدلها بالطريقة الموجودة في hud/ammo.h
-	return pWeapon ? pWeapon->iId : 0;
+	return CHudAmmo::Get() ? CHudAmmo::Get()->GetCurrentWeaponId() : 0;
 }
 
 static bool IsAimAllowedForWeapon(int weaponId, bool isAttack1, bool isAttack2, bool releasedAttack2)
