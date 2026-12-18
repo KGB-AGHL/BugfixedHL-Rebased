@@ -608,6 +608,45 @@ void CL_AdjustAngles(float frametime, float *viewangles)
 	if (viewangles[ROLL] < -50)
 		viewangles[ROLL] = -50;
 }
+
+// أرقام أسلحة Half-Life القياسية
+#define HLW_CROSSBOW 6
+#define HLW_SHOTGUN  7
+#define HLW_GAUSS    9
+#define HLW_EGON     10
+
+// دالة مساعدة لمعرفة رقم السلاح الحالي بأمان في BugfixedHL-Rebased
+static int GetCurrentWeaponId()
+{
+	WEAPON *pWeapon = gHUD.m_Ammo.m_pWeapon; // إذا ظهر خطأ ترجمة هنا، استبدلها بالطريقة الموجودة في hud/ammo.h
+	return pWeapon ? pWeapon->iId : 0;
+}
+
+static bool IsAimAllowedForWeapon(int weaponId, bool isAttack1, bool isAttack2, bool releasedAttack2)
+{
+	switch (weaponId)
+	{
+	case HLW_GAUSS:
+		// الغاوس: بالزر الأيمن فقط (أثناء الشحن ولحظة إفلات الزر)
+		return isAttack2 || releasedAttack2;
+
+	case HLW_CROSSBOW:
+		// Crossbow: بالزر الأيسر (سواء مع زوم أو ضرب سريع بالزر الأيسر)
+		return isAttack1;
+
+	case HLW_SHOTGUN:
+		// الشوتقن: بالزر الأيسر أو الأيمن (الطلقة المزدوجة)
+		return isAttack1 || isAttack2;
+
+	case HLW_EGON:
+		// الإيجون: بالزر الأيسر
+		return isAttack1;
+
+	default:
+		// أي سلاح آخر (Glock, MP5, 357, القنابل, العتلة...) لا يعمل معه التصويب
+		return false;
+	}
+}
 static bool IsExplosiveOrMeleeWeapon()
 {
 	return false;
@@ -901,26 +940,26 @@ void CL_DLLEXPORT CL_CreateMove(float frametime, struct usercmd_s *cmd, int acti
 
 	gEngfuncs.GetViewAngles((float *)viewangles);
 
-	if (g_iAlive)
+if (g_iAlive)
 	{
 		static bool wasAttack2Down = false;
+		bool isAttack1 = (cmd->buttons & IN_ATTACK) != 0;
 		bool isAttack2Down = (cmd->buttons & IN_ATTACK2) != 0;
 		bool releasedAttack2 = (wasAttack2Down && !isAttack2Down);
 		wasAttack2Down = isAttack2Down;
 
 		int mode = cl_aim_mode.GetInt();
+		int weaponId = GetCurrentWeaponId();
+		bool allowAim = IsAimAllowedForWeapon(weaponId, isAttack1, isAttack2Down, releasedAttack2);
 
-		// تشغيل الوضع 2 (Smooth Practice Aim)
-		if (active && mode == 2)
+		// تشغيل الوضع 2 (Smooth Practice Aim) فقط للأسلحة المسموح بها
+		if (active && mode == 2 && allowAim)
 			ApplyPracticeAim(frametime, viewangles);
 
 		VectorCopy(viewangles, cmd->viewangles);
 		VectorCopy(viewangles, oldangles);
 
-		// يعمل مع attack1، ومع attack2 أثناء الشحن ولحظة إفلات الزر (مثل الـ Gauss)
-		bool isFiring = (cmd->buttons & IN_ATTACK) || isAttack2Down || releasedAttack2;
-
-		if (isFiring && !IsExplosiveOrMeleeWeapon())
+		if (allowAim)
 		{
 			// تشغيل الوضع 1 (Silent Magnet)
 			if (mode == 1)
