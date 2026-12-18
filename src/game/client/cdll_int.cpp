@@ -395,6 +395,8 @@ Called by engine every frame that client .dll is loaded
 ==========================
 */
 
+void ConCopy_Frame();
+
 void CL_DLLEXPORT HUD_Frame(double time)
 {
 	//	RecClHudFrame(time);
@@ -403,6 +405,7 @@ void CL_DLLEXPORT HUD_Frame(double time)
 	EngFuncs_UpdateHooks();
 	gHUD.Frame(time);
 	GetClientVoiceMgr()->Frame(time);
+	ConCopy_Frame();
 }
 
 /*

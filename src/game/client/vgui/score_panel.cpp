@@ -597,6 +597,7 @@ void CScorePanel::ShowPanel(bool state)
 	}
 	else
 	{
+		modelpreview::HideScoreboardModels();
 		SetMouseInputEnabled(false);
 		SetKeyBoardInputEnabled(false);
 		m_pPlayerMenu->SetVisible(false);

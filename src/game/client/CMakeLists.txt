@@ -218,6 +218,7 @@ set( SOURCE_FILES
 	model_preview.cpp
 	last_server.cpp
 	center_print.cpp
+	con_copy.cpp
 	model_preview.h
 	net.h
 	opengl.cpp

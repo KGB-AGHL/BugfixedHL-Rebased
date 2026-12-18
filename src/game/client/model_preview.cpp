@@ -11,6 +11,7 @@
 //    walls never hide them.
 //  - The scoreboard asks for small team models through ShowScoreboardModel().
 
+#include <cctype>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -250,6 +251,8 @@ struct TeamRequest
 	int sequence = 0;
 	float animStart = 0;
 	float lastRequest = -100;
+	float retryAt = 0;       // the model of the team was missing: look for it again at this time
+	bool fallback = false;   // the helmet is shown in place of the team model
 	int x = 0, y = 0, size = 0;
 	bool visible = false; // handed to the engine this frame (the scissor rectangle is valid)
 };
@@ -685,17 +688,37 @@ bool modelpreview::ShowScoreboardModel(int slot, const char *name, int x, int y,
 
 	TeamRequest &t = s_Team[slot];
 
-	if (t.name != (name ? name : ""))
+	// Team names come in any case ("Blue"), model folders are lower case
+	std::string wanted = name ? name : "";
+	for (char &c : wanted)
+		c = (char)tolower((unsigned char)c);
+
+	const float now = gEngfuncs.GetClientTime();
+	const bool retry = t.fallback && (now >= t.retryAt || now < t.retryAt - 10.0f);
+
+	if (t.name != wanted || !t.model || retry)
 	{
-		t.name = name ? name : "";
-		t.sequence = 0;
-		t.model = LoadPlayerModel(t.name.c_str(), t.sequence);
+		const bool changed = t.name != wanted;
+		t.name = wanted;
 
-		// No model with the name of the team on this computer: a helmet stands in for it
-		if (!t.model)
-			t.model = LoadPlayerModel("helmet", t.sequence);
+		int sequence = 0;
+		model_t *model = LoadPlayerModel(t.name.c_str(), sequence);
+		t.fallback = (model == nullptr);
 
-		t.animStart = gEngfuncs.GetClientTime();
+		// No model with the name of the team on this computer (yet: it may still be downloading):
+		// a helmet stands in for it, and the real model is looked for again every 2 seconds
+		if (!model)
+		{
+			model = LoadPlayerModel("helmet", sequence);
+			t.retryAt = now + 2.0f;
+		}
+
+		if (changed || model != t.model)
+		{
+			t.model = model;
+			t.sequence = sequence;
+			t.animStart = now;
+		}
 	}
 
 	if (!t.model)
@@ -706,6 +729,15 @@ bool modelpreview::ShowScoreboardModel(int slot, const char *name, int x, int y,
 	t.size = size;
 	t.lastRequest = gEngfuncs.GetClientTime();
 	return true;
+}
+
+void modelpreview::HideScoreboardModels()
+{
+	for (TeamRequest &t : s_Team)
+	{
+		t.lastRequest = -100;
+		t.visible = false;
+	}
 }
 
 bool modelpreview::IsPreviewEntity(const cl_entity_t *ent)
@@ -748,6 +780,8 @@ void modelpreview::Reset()
 		t.model = nullptr;
 		t.lastRequest = -100;
 		t.visible = false;
+		t.fallback = false;
+		t.retryAt = 0;
 	}
 }
 

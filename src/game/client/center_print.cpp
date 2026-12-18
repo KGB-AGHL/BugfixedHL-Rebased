@@ -4,6 +4,7 @@
 // The engine's own center print only knows an 8-bit font and keeps showing text through server changes,
 // spectator mode and intermission.
 
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <tier1/strtools.h>
@@ -65,11 +66,7 @@ public:
 		{
 			if (*c == '\n' || *c == 0)
 			{
-				// shaped and reordered, like every other Arabic text of the client
-				const std::string visual = ArabicText::ToVisualUtf8(line);
-				wchar_t wide[512];
-				V_UTF8ToUnicode(visual.c_str(), wide, sizeof(wide));
-				m_Lines.push_back(wide);
+				m_Lines.push_back(ParseLine(line));
 				line.clear();
 
 				if (*c == 0 || (int)m_Lines.size() >= MAX_LINES)
@@ -119,25 +116,103 @@ public:
 		int y = (int)(sh * 0.30f) - (int)m_Lines.size() * lineH / 2;
 
 		vgui2::surface()->DrawSetTextFont(font);
-		for (const std::wstring &line : m_Lines)
+		for (const Line &line : m_Lines)
 		{
-			int tw = 0, th = 0;
-			vgui2::surface()->GetTextSize(font, line.c_str(), tw, th);
-			const int x = (sw - tw) / 2;
+			int lineW = 0;
+			for (const Segment &seg : line)
+			{
+				int tw = 0, th = 0;
+				vgui2::surface()->GetTextSize(font, seg.text.c_str(), tw, th);
+				lineW += tw;
+			}
 
-			// shadow, then the text
-			vgui2::surface()->DrawSetTextColor(0, 0, 0, 255);
-			vgui2::surface()->DrawSetTextPos(x + 1, y + 1);
-			vgui2::surface()->DrawPrintText(line.c_str(), (int)line.size());
-			vgui2::surface()->DrawSetTextColor(255, 255, 255, 255);
-			vgui2::surface()->DrawSetTextPos(x, y);
-			vgui2::surface()->DrawPrintText(line.c_str(), (int)line.size());
+			int x = (sw - lineW) / 2;
+			for (const Segment &seg : line)
+			{
+				int tw = 0, th = 0;
+				vgui2::surface()->GetTextSize(font, seg.text.c_str(), tw, th);
+
+				// shadow, then the text
+				vgui2::surface()->DrawSetTextColor(0, 0, 0, 255);
+				vgui2::surface()->DrawSetTextPos(x + 1, y + 1);
+				vgui2::surface()->DrawPrintText(seg.text.c_str(), (int)seg.text.size());
+				vgui2::surface()->DrawSetTextColor(seg.color.r(), seg.color.g(), seg.color.b(), 255);
+				vgui2::surface()->DrawSetTextPos(x, y);
+				vgui2::surface()->DrawPrintText(seg.text.c_str(), (int)seg.text.size());
+
+				x += tw;
+			}
 
 			y += lineH;
 		}
 	}
 
 private:
+	struct Segment
+	{
+		std::wstring text;
+		::Color color;
+	};
+	using Line = std::vector<Segment>;
+
+	static std::wstring ToWide(const std::string &utf8)
+	{
+		// shaped and reordered, like every other Arabic text of the client
+		const std::string visual = ArabicText::ToVisualUtf8(utf8);
+		wchar_t wide[512];
+		V_UTF8ToUnicode(visual.c_str(), wide, sizeof(wide));
+		return wide;
+	}
+
+	// ^1..^8 change the color, ^0 and ^9 go back to white (as in the chat and the scoreboard).
+	// hud_colortext 0 shows the codes as they are, 2 removes them without colors.
+	static Line ParseLine(const std::string &text)
+	{
+		const ::Color white(255, 255, 255, 255);
+		const ColorCodeAction action = gHUD.GetColorCodeAction();
+
+		Line line;
+		if (action == ColorCodeAction::Ignore)
+		{
+			line.push_back({ ToWide(text), white });
+			return line;
+		}
+
+		::Color color = white;
+		std::string part;
+		std::string plain; // without the codes, to know the direction of the whole line
+		for (size_t i = 0; i < text.size(); i++)
+		{
+			if (IsColorCode(text.c_str() + i))
+			{
+				if (!part.empty())
+					line.push_back({ ToWide(part), color });
+				part.clear();
+
+				const int code = text[i + 1] - '0';
+				if (action == ColorCodeAction::Handle && code >= 1 && code <= 8)
+					color = gHUD.GetColorCodeColor(code);
+				else
+					color = white;
+
+				i++;
+				continue;
+			}
+
+			part += text[i];
+			plain += text[i];
+		}
+		if (!part.empty())
+			line.push_back({ ToWide(part), color });
+
+		// An Arabic line is read from the right: its colored parts are placed from right to left
+		std::u32string cps;
+		if (line.size() > 1 && ArabicText::detail::DecodeUtf8(plain, cps) && ArabicText::detail::IsRtlParagraph(cps))
+			std::reverse(line.begin(), line.end());
+
+		return line;
+	}
+
 	void FitToScreen()
 	{
 		int w, h;
@@ -145,7 +220,7 @@ private:
 		SetSize(w, h);
 	}
 
-	std::vector<std::wstring> m_Lines;
+	std::vector<Line> m_Lines;
 	float m_flEnd = 0;
 };
 

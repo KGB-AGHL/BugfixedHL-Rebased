@@ -29,6 +29,9 @@ bool HasPlayerModel(const char *name);
 //! @returns false if nothing can be shown (no model at all), so a picture should be used instead.
 bool ShowScoreboardModel(int slot, const char *name, int x, int y, int size);
 
+//! Scoreboard closed: the team models disappear in the same frame.
+void HideScoreboardModels();
+
 //! True for the entities created by this module (the studio renderer draws them over the world).
 bool IsPreviewEntity(const struct cl_entity_s *ent);
 
