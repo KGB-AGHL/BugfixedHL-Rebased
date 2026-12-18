@@ -76,6 +76,7 @@ public:
 
 	int GetMaxClip(char *weaponname);
 	int GetMaxSlot() { return m_iMaxSlot; }
+	int GetCurrentWeaponId() { return m_pWeapon ? m_pWeapon->iId : 0; }
 	void SlotInput(int iSlot);
 	void UserCmd_Slot1();
 	void UserCmd_Slot2();
