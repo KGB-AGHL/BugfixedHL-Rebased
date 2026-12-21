@@ -69,8 +69,15 @@ public:
 		 */
 		void SetWriteCallback(const WriteCallback &cb);
 
+		/**
+		 * Makes it a POST request with this body (add the Content-Type header yourself).
+		 */
+		void SetPostData(const std::string &body);
+
 	private:
 		std::list<std::string> m_Headers;
+		std::string m_PostData;
+		bool m_bPost = false;
 		std::string m_URL;
 		ResponseCallback m_Callback;
 		WriteCallback m_WriteCallback;

@@ -213,6 +213,17 @@ void CHttpClient::WorkerThreadFunc() noexcept
 			curl_easy_setopt(hCurl, CURLOPT_XFERINFODATA, &req);
 			curl_easy_setopt(hCurl, CURLOPT_URL, req.m_URL.c_str());
 			curl_easy_setopt(hCurl, CURLOPT_FAILONERROR, 1L);
+
+			// The handle is reused: every request says again whether it is a GET or a POST
+			if (req.m_bPost)
+			{
+				curl_easy_setopt(hCurl, CURLOPT_POSTFIELDSIZE, (long)req.m_PostData.size());
+				curl_easy_setopt(hCurl, CURLOPT_POSTFIELDS, req.m_PostData.c_str());
+			}
+			else
+			{
+				curl_easy_setopt(hCurl, CURLOPT_HTTPGET, 1L);
+			}
 			
 			// Never let a stuck connection block the queue (translations and updates share it)
 			curl_easy_setopt(hCurl, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -306,6 +317,12 @@ void CHttpClient::Request::AddHeader(const std::string &header)
 void CHttpClient::Request::SetCallback(const ResponseCallback &cb)
 {
 	m_Callback = cb;
+}
+
+void CHttpClient::Request::SetPostData(const std::string &body)
+{
+	m_PostData = body;
+	m_bPost = true;
 }
 
 void CHttpClient::Request::SetWriteCallback(const WriteCallback &cb)

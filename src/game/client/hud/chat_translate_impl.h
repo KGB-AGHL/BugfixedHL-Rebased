@@ -43,6 +43,12 @@ static ConVar hud_translate_send_both("hud_translate_send_both", "0", FCVAR_BHL_
     "With hud_translate_send: also send your original text, before the translation");
 static ConVar hud_translate_debug("hud_translate_debug", "0", 0,
     "Print in the console what the translation does (why a message is skipped, requests, errors)");
+static ConVar hud_translate_service("hud_translate_service", "google", FCVAR_BHL_ARCHIVE,
+    "Translation service: google, deepl or microsoft (deepl and microsoft need hud_translate_key). Google is used when the chosen one fails");
+static ConVar hud_translate_key("hud_translate_key", "", FCVAR_BHL_ARCHIVE,
+    "Your free API key for DeepL or Microsoft Translator. It is saved in config.cfg: do not share that file");
+static ConVar hud_translate_region("hud_translate_region", "", FCVAR_BHL_ARCHIVE,
+    "Microsoft Translator only: the region of your Azure resource (westeurope, eastus...). Empty for a global resource");
 static ConVar hud_translate_email("hud_translate_email", "", FCVAR_BHL_ARCHIVE,
     "Optional e-mail address for MyMemory (raises its daily limit from 5000 to 50000 characters)");
 
@@ -399,6 +405,92 @@ inline bool ParseGoogle(const std::string &data, std::string &out, std::string &
 	return !out.empty();
 }
 
+inline std::string JsonEscape(const std::string &s)
+{
+	std::string out;
+	for (unsigned char c : s)
+	{
+		switch (c)
+		{
+		case '"': out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if (c < 0x20)
+			{
+				char buf[8];
+				snprintf(buf, sizeof(buf), "\\u%04x", c);
+				out += buf;
+			}
+			else
+				out += (char)c;
+		}
+	}
+	return out;
+}
+
+inline std::string Lower(std::string s)
+{
+	for (char &c : s)
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+	return s;
+}
+
+// Microsoft:  [{"detectedLanguage":{"language":"en",...},"translations":[{"text":"...","to":"ar"}]}]
+inline bool ParseMicrosoft(const std::string &data, std::string &out, std::string &detected)
+{
+	JVal root;
+	JsonParser p(data);
+	if (!p.Parse(root) || root.t != JVal::Arr || root.a.empty() || root.a[0].t != JVal::Obj)
+		return false;
+
+	const JVal &item = root.a[0];
+	const JVal *dl = item.Get("detectedLanguage");
+	if (dl && dl->t == JVal::Obj)
+	{
+		const JVal *lang = dl->Get("language");
+		if (lang && lang->t == JVal::Str)
+			detected = Lower(lang->s);
+	}
+
+	const JVal *tr = item.Get("translations");
+	if (!tr || tr->t != JVal::Arr || tr->a.empty() || tr->a[0].t != JVal::Obj)
+		return false;
+	const JVal *text = tr->a[0].Get("text");
+	if (!text || text->t != JVal::Str || text->s.empty())
+		return false;
+
+	out = text->s;
+	return true;
+}
+
+// DeepL:  {"translations":[{"detected_source_language":"EN","text":"..."}]}
+inline bool ParseDeepL(const std::string &data, std::string &out, std::string &detected)
+{
+	JVal root;
+	JsonParser p(data);
+	if (!p.Parse(root) || root.t != JVal::Obj)
+		return false;
+
+	const JVal *tr = root.Get("translations");
+	if (!tr || tr->t != JVal::Arr || tr->a.empty() || tr->a[0].t != JVal::Obj)
+		return false;
+
+	const JVal *lang = tr->a[0].Get("detected_source_language");
+	if (lang && lang->t == JVal::Str)
+		detected = Lower(lang->s);
+
+	const JVal *text = tr->a[0].Get("text");
+	if (!text || text->t != JVal::Str || text->s.empty())
+		return false;
+
+	out = text->s;
+	return true;
+}
+
 inline bool ParseMyMemory(const std::string &data, std::string &out)
 {
 	JVal root;
@@ -486,9 +578,43 @@ inline double &GooglePausedUntil()
 	return until;
 }
 
+// Language of each translated text (the cache keeps the translation only)
+inline std::unordered_map<std::string, std::string> &LangCache()
+{
+	static std::unordered_map<std::string, std::string> cache;
+	return cache;
+}
+
+// Language of the last player whose message was translated (for hud_translate_reply)
+inline std::string &LastSpeakerLang()
+{
+	static std::string lang;
+	return lang;
+}
+
+inline std::string Upper(std::string s)
+{
+	for (char &c : s)
+		if (c >= 'a' && c <= 'z')
+			c = (char)(c - 'a' + 'A');
+	return s;
+}
+
+// [ Name | EN > AR ] translated text      (EN = the language the player wrote in)
 inline void Show(const Job &job, const std::string &translated)
 {
-	std::string line = "^8[ " + job.who + " > " + job.target + " ]^0 " + translated;
+	std::string from;
+	auto it = LangCache().find(job.key);
+	if (it != LangCache().end())
+		from = it->second;
+	if (from.empty())
+		from = GuessLang(job.body);
+	from = from.substr(0, from.find('-')); // zh-CN -> zh
+
+	if (!from.empty())
+		LastSpeakerLang() = Lower(from);
+
+	std::string line = "^8[ " + job.who + " | " + Upper(from.empty() ? "?" : from) + " > " + Upper(job.target) + " ]^0 " + translated;
 	ChatTranslate_ShowLine(line.c_str());
 }
 
@@ -504,8 +630,12 @@ inline void Done(const Job &job, const std::string &translated, const std::strin
 	if (usable)
 	{
 		if (Cache().size() > 500)
+		{
 			Cache().clear();
+			LangCache().clear();
+		}
 		Cache()[job.key] = translated;
+		LangCache()[job.key] = detected;
 	}
 
 	if (job.outgoing)
@@ -535,6 +665,121 @@ inline void Done(const Job &job, const std::string &translated, const std::strin
 
 inline void StartGoogle(const Job &job);
 inline void StartMyMemory(const Job &job);
+inline void StartService(const Job &job);
+
+// A key service that refused (bad key, monthly limit reached, too many requests) is left alone a while
+inline double &KeyServicePausedUntil()
+{
+	static double until = 0.0;
+	return until;
+}
+
+inline void KeyServiceFailed(const char *service, const std::string &error)
+{
+	Dbg("%s failed: %s", service, error.c_str());
+
+	const bool refused = error.find("401") != std::string::npos || error.find("403") != std::string::npos
+		|| error.find("429") != std::string::npos || error.find("456") != std::string::npos;
+	if (refused)
+	{
+		KeyServicePausedUntil() = gEngfuncs.GetAbsoluteTime() + 600.0;
+		ConPrintf("Translation: %s refused the request (key, region or monthly limit?). Google is used for 10 minutes.\n", service);
+	}
+}
+
+// DeepL wants upper case codes, and a variant for English and Portuguese
+inline std::string DeepLTarget(const std::string &target)
+{
+	std::string t = Lower(target);
+	if (t == "en")
+		return "EN-US";
+	if (t == "pt")
+		return "PT-BR";
+	if (t == "zh-cn" || t == "zh")
+		return "ZH";
+	std::string up;
+	for (char c : t)
+		up += (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+	return up;
+}
+
+inline void StartDeepL(const Job &job)
+{
+	const std::string key = hud_translate_key.GetString();
+
+	// Free keys end with ":fx" and have their own address
+	const bool freeKey = key.size() > 3 && key.compare(key.size() - 3, 3, ":fx") == 0;
+	const std::string url = freeKey ? "https://api-free.deepl.com/v2/translate" : "https://api.deepl.com/v2/translate";
+
+	Dbg("asking deepl");
+	CHttpClient::Request req(url);
+	req.AddHeader("Authorization: DeepL-Auth-Key " + key);
+	req.AddHeader("Content-Type: application/x-www-form-urlencoded");
+	req.SetPostData("text=" + UrlEncode(job.body) + "&target_lang=" + UrlEncode(DeepLTarget(job.target)));
+	req.SetCallback([job](CHttpClient::Response &resp) {
+		if (!resp.IsSuccess())
+		{
+			KeyServiceFailed("DeepL", resp.GetError());
+			StartGoogle(job);
+			return;
+		}
+
+		std::string out, detected;
+		if (ParseDeepL(std::string(resp.GetResponseData().data(), resp.GetResponseData().size()), out, detected))
+			Done(job, out, detected);
+		else
+			StartGoogle(job);
+	});
+	CHttpClient::Get().Get(req);
+}
+
+inline void StartMicrosoft(const Job &job)
+{
+	const std::string url = "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=" + UrlEncode(job.target);
+
+	Dbg("asking microsoft");
+	CHttpClient::Request req(url);
+	req.AddHeader(std::string("Ocp-Apim-Subscription-Key: ") + hud_translate_key.GetString());
+	const std::string region = hud_translate_region.GetString();
+	if (!region.empty())
+		req.AddHeader("Ocp-Apim-Subscription-Region: " + region);
+	req.AddHeader("Content-Type: application/json; charset=UTF-8");
+	req.SetPostData("[{\"Text\":\"" + JsonEscape(job.body) + "\"}]");
+	req.SetCallback([job](CHttpClient::Response &resp) {
+		if (!resp.IsSuccess())
+		{
+			KeyServiceFailed("Microsoft", resp.GetError());
+			StartGoogle(job);
+			return;
+		}
+
+		std::string out, detected;
+		if (ParseMicrosoft(std::string(resp.GetResponseData().data(), resp.GetResponseData().size()), out, detected))
+			Done(job, out, detected);
+		else
+			StartGoogle(job);
+	});
+	CHttpClient::Get().Get(req);
+}
+
+// The service chosen in hud_translate_service; Google when it has no key or refused lately
+inline void StartService(const Job &job)
+{
+	const std::string service = Lower(hud_translate_service.GetString());
+	const bool hasKey = hud_translate_key.GetString()[0] != 0;
+	const bool paused = gEngfuncs.GetAbsoluteTime() < KeyServicePausedUntil();
+
+	if (hasKey && !paused && service == "deepl")
+		StartDeepL(job);
+	else if (hasKey && !paused && service == "microsoft")
+		StartMicrosoft(job);
+	else
+	{
+		if ((service == "deepl" || service == "microsoft") && !hasKey)
+			Dbg("%s needs hud_translate_key, using google", service.c_str());
+		StartGoogle(job);
+	}
+}
 
 inline void StartCustom(const Job &job, const std::string &baseUrl)
 {
@@ -551,7 +796,7 @@ inline void StartCustom(const Job &job, const std::string &baseUrl)
 		if (resp.IsSuccess() && ParseCustom(std::string(resp.GetResponseData().data(), resp.GetResponseData().size()), out))
 			Done(job, out, std::string());
 		else
-			StartGoogle(job); // your script is down: use the public services
+			StartService(job); // your script is down: use the services
 	});
 	CHttpClient::Get().Get(req);
 }
@@ -681,7 +926,7 @@ void OnChatLine(int client, const char *line, const char *name)
 	if (!custom.empty())
 		StartCustom(job, custom);
 	else
-		StartGoogle(job);
+		StartService(job);
 }
 
 bool SendTranslated(const char *text, bool team)
@@ -724,9 +969,41 @@ bool SendTranslated(const char *text, bool team)
 	if (!custom.empty())
 		StartCustom(job, custom);
 	else
-		StartGoogle(job);
+		StartService(job);
 
 	return true;
 }
 
 } // namespace ChatTranslate
+
+// Answer in the language of the last player whose message was translated
+CON_COMMAND(hud_translate_reply, "Translate what you write into the language of the last translated player (hud_translate_reply off = stop)")
+{
+	if (gEngfuncs.Cmd_Argc() > 1 && !strcmp(gEngfuncs.Cmd_Argv(1), "off"))
+	{
+		gEngfuncs.pfnClientCmd("hud_translate_send \"\"\n");
+		ConPrintf("Translation of your messages: off\n");
+		return;
+	}
+
+	const std::string lang = ChatTranslate::LastSpeakerLang();
+	if (lang.empty() || lang.size() > 5)
+	{
+		ConPrintf("hud_translate_reply: no translated message yet\n");
+		return;
+	}
+
+	for (char c : lang)
+	{
+		if (!(c >= 'a' && c <= 'z'))
+		{
+			ConPrintf("hud_translate_reply: unknown language\n");
+			return;
+		}
+	}
+
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "hud_translate_send %s\n", lang.c_str());
+	gEngfuncs.pfnClientCmd(cmd);
+	ConPrintf("Your messages are now translated into %s\n", lang.c_str());
+}
