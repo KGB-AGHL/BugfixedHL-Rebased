@@ -59,6 +59,7 @@ typedef int AMMO;
 class CHudAmmo : public CHudElemBase<CHudAmmo>
 {
 public:
+	WEAPON *GetWeapon() const { return m_pWeapon; }
 	void Init();
 	void VidInit();
 	void Draw(float flTime);
