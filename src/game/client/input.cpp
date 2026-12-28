@@ -79,6 +79,11 @@ ConVar cl_aim_mode("cl_aim_mode", "2", FCVAR_BHL_ARCHIVE, "0=Off, 1=Silent Magne
 ConVar cl_magnet_radius("cl_magnet_radius", "45.0", FCVAR_BHL_ARCHIVE, "Radius in game units around enemy body");
 ConVar cl_magnet_speed("cl_magnet_speed", "6.0", FCVAR_BHL_ARCHIVE, "Smooth aim speed (mode 2)");
 ConVar cl_magnet_maxturn("cl_magnet_maxturn", "120.0", FCVAR_BHL_ARCHIVE, "Smooth aim max turn rate deg/sec (mode 2)");
+ConVar cl_radius_gauss("cl_radius_gauss", "25.0", FCVAR_BHL_ARCHIVE, "Magnet radius for Gauss (attack2)");
+ConVar cl_radius_shotgun("cl_radius_shotgun", "80.0", FCVAR_BHL_ARCHIVE, "Magnet radius for Shotgun");
+ConVar cl_radius_egon("cl_radius_egon", "50.0", FCVAR_BHL_ARCHIVE, "Magnet radius for Egon");
+ConVar cl_radius_crossbow("cl_radius_crossbow", "30.0", FCVAR_BHL_ARCHIVE, "Magnet radius for Crossbow (normal zoom)");
+ConVar cl_radius_crossbow_quick("cl_radius_crossbow_quick", "75.0", FCVAR_BHL_ARCHIVE, "Magnet radius for Crossbow (quick zoom/shot)");
 
 kbutton_t in_mlook;
 kbutton_t in_klook;
@@ -617,37 +622,47 @@ void CL_AdjustAngles(float frametime, float *viewangles)
 #define HLW_GAUSS    9
 #define HLW_EGON     10
 
-// دالة مساعدة لمعرفة رقم السلاح الحالي بأمان في BugfixedHL-Rebased
 static int GetCurrentWeaponId()
 {
-	return CHudAmmo::Get() ? CHudAmmo::Get()->GetCurrentWeaponId() : 0;
+	WEAPON *pWeapon = gHUD.m_Ammo.m_pWeapon;
+	return pWeapon ? pWeapon->iId : 0;
 }
-
-static bool IsAimAllowedForWeapon(int weaponId, bool isAttack1, bool isAttack2, bool releasedAttack2)
+static float GetWeaponRadius(int weaponId, bool isCrossbowQuick)
 {
 	switch (weaponId)
 	{
 	case HLW_GAUSS:
-		// الغاوس: بالزر الأيمن فقط (أثناء الشحن ولحظة إفلات الزر)
-		return isAttack2 || releasedAttack2;
-
-	case HLW_CROSSBOW:
-		// Crossbow: بالزر الأيسر (سواء مع زوم أو ضرب سريع بالزر الأيسر)
-		return isAttack1;
-
+		return cl_radius_gauss.GetFloat();
 	case HLW_SHOTGUN:
-		// الشوتقن: بالزر الأيسر أو الأيمن (الطلقة المزدوجة)
-		return isAttack1 || isAttack2;
-
+		return cl_radius_shotgun.GetFloat();
 	case HLW_EGON:
-		// الإيجون: بالزر الأيسر
-		return isAttack1;
-
+		return cl_radius_egon.GetFloat();
+	case HLW_CROSSBOW:
+		return isCrossbowQuick ? cl_radius_crossbow_quick.GetFloat() : cl_radius_crossbow.GetFloat();
 	default:
-		// أي سلاح آخر (Glock, MP5, 357, القنابل, العتلة...) لا يعمل معه التصويب
+		return cl_magnet_radius.GetFloat();
+	}
+}
+static bool IsAimAllowedForWeapon(int weaponId, bool isAttack1, bool isAttack2, bool releasedAttack2, bool crossbowGraceActive)
+{
+	if (crossbowGraceActive)
+		return true;
+
+	switch (weaponId)
+	{
+	case HLW_GAUSS:
+		return isAttack2 || releasedAttack2;
+	case HLW_CROSSBOW:
+		return isAttack1;
+	case HLW_SHOTGUN:
+		return isAttack1 || isAttack2;
+	case HLW_EGON:
+		return isAttack1;
+	default:
 		return false;
 	}
 }
+
 static bool IsExplosiveOrMeleeWeapon()
 {
 	return false;
@@ -677,9 +692,12 @@ static void CalcTargetAngles(Vector src, Vector dst, Vector &angles)
 	angles[2] = 0.0f;
 }
 
-// الوضع 1: Silent Magnet (متوافق مع WHBlocker للأهداف المرئية + دعم Gauss attack2)
-static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
+// الوضع 1 (والجزء الصامت من الوضع 3)
+static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles, float radius)
 {
+	if (radius <= 0.0f)
+		return false;
+
 	cl_entity_t *pLocal = gEngfuncs.GetLocalPlayer();
 	if (!pLocal)
 		return false;
@@ -692,7 +710,7 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 	Vector forward, right, up;
 	gEngfuncs.pfnAngleVectors(inAngles, forward, right, up);
 
-	float bestDist = cl_magnet_radius.GetFloat();
+	float bestDist = radius;
 	bool found = false;
 
 	for (int i = 1; i <= gEngfuncs.GetMaxClients(); i++)
@@ -711,15 +729,17 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 		if (pLocal->curstate.team != 0 && ent->curstate.team == pLocal->curstate.team)
 			continue;
 
-		Vector entOrigin = ent->origin;
+		// استخدام curstate.origin أولاً لمطابقة موقع السيرفر وتقليل اختلاف مكان الدم
+		Vector entOrigin = ent->curstate.origin;
 		if (entOrigin.Length() < 1.0f)
-			entOrigin = ent->curstate.origin;
+			entOrigin = ent->origin;
 		if (entOrigin.Length() < 1.0f)
 			continue;
 
+		// نقاط منتصف الجسم والصدر (أقرب لمركز Hitbox الحقيقي)
 		Vector bodyPoints[2];
-		bodyPoints[0] = entOrigin + Vector(0, 0, 16.0f);
-		bodyPoints[1] = entOrigin + Vector(0, 0, 26.0f);
+		bodyPoints[0] = entOrigin + Vector(0, 0, 12.0f);
+		bodyPoints[1] = entOrigin + Vector(0, 0, 20.0f);
 
 		for (int p = 0; p < 2; p++)
 		{
@@ -750,18 +770,16 @@ static bool GetMagnetTargetAngles(Vector inAngles, Vector &outAimAngles)
 	return found;
 }
 
-// الوضع 2: Smooth Practice Aim (يعمل أونلاين وعلى الجميع)
-static void ApplyPracticeAim(float frametime, Vector &viewangles)
+// الوضع 2 (والجزء الناعم من الوضع 3)
+static void ApplyPracticeAim(float frametime, Vector &viewangles, float radius)
 {
 	static Vector lastAngles;
 	const float mousePitch = AngleDelta(viewangles[PITCH], lastAngles[PITCH]);
 	const float mouseYaw = AngleDelta(viewangles[YAW], lastAngles[YAW]);
 	VectorCopy(viewangles, lastAngles);
 
-	const float radius = cl_magnet_radius.GetFloat();
-	bool isAttacking = (in_attack.state & 1) || (in_attack2.state & 1);
-	if (!isAttacking || radius <= 0.0f || frametime <= 0.0f || IsExplosiveOrMeleeWeapon())
-   		return;
+	if (radius <= 0.0f || frametime <= 0.0f)
+		return;
 
 	cl_entity_t *pLocal = gEngfuncs.GetLocalPlayer();
 	if (!pLocal)
@@ -783,18 +801,16 @@ static void ApplyPracticeAim(float frametime, Vector &viewangles)
 			continue;
 		if (abs(pLocal->curstate.messagenum - ent->curstate.messagenum) > 30)
 			continue;
-		//if (ent->curstate.solid == SOLID_NOT || (ent->curstate.effects & EF_NODRAW))
-		//	continue;
 		if (pLocal->curstate.team != 0 && ent->curstate.team == pLocal->curstate.team)
 			continue;
 
-		Vector entOrigin = ent->origin;
+		Vector entOrigin = ent->curstate.origin;
 		if (entOrigin.Length() < 1.0f)
-			entOrigin = ent->curstate.origin;
+			entOrigin = ent->origin;
 		if (entOrigin.Length() < 1.0f)
 			continue;
 
-		Vector target = entOrigin + Vector(0, 0, 16.0f);
+		Vector target = entOrigin + Vector(0, 0, 14.0f);
 		Vector toTarget = target - eyePos;
 		const float along = DotProduct(toTarget, forward);
 		if (along <= 35.0f || along > 4096.0f)
@@ -941,9 +957,14 @@ void CL_DLLEXPORT CL_CreateMove(float frametime, struct usercmd_s *cmd, int acti
 
 	gEngfuncs.GetViewAngles((float *)viewangles);
 
-if (g_iAlive)
+	if (g_iAlive)
 	{
+		float curTime = gEngfuncs.GetClientTime();
+
 		static bool wasAttack2Down = false;
+		static float lastAttack2Time = -10.0f;
+		static float crossbowGraceUntil = -10.0f;
+
 		bool isAttack1 = (cmd->buttons & IN_ATTACK) != 0;
 		bool isAttack2Down = (cmd->buttons & IN_ATTACK2) != 0;
 		bool releasedAttack2 = (wasAttack2Down && !isAttack2Down);
@@ -951,22 +972,35 @@ if (g_iAlive)
 
 		int mode = cl_aim_mode.GetInt();
 		int weaponId = GetCurrentWeaponId();
-		bool allowAim = IsAimAllowedForWeapon(weaponId, isAttack1, isAttack2Down, releasedAttack2);
 
-		// تشغيل الوضع 2 (Smooth Practice Aim) فقط للأسلحة المسموح بها
-		if (active && mode == 2 && allowAim)
-			ApplyPracticeAim(frametime, viewangles);
+		// تسجيل لحظة الضغط على الزوم (attack2) للتمييز بين الضرب السريع والعادي للـ Crossbow
+		if (weaponId == HLW_CROSSBOW && isAttack2Down)
+			lastAttack2Time = curTime;
+
+		bool isCrossbowQuick = (weaponId == HLW_CROSSBOW) && ((curTime - lastAttack2Time) <= 0.35f);
+
+		// حفظ مهلة قصيرة (0.12 ثانية) بعد إطلاق الـ Crossbow لمزامنة التبديل السريع للسلاح
+		if (weaponId == HLW_CROSSBOW && isAttack1)
+			crossbowGraceUntil = curTime + 0.12f;
+
+		bool crossbowGraceActive = (curTime <= crossbowGraceUntil);
+		bool allowAim = IsAimAllowedForWeapon(weaponId, isAttack1, isAttack2Down, releasedAttack2, crossbowGraceActive);
+		float activeRadius = GetWeaponRadius(weaponId, isCrossbowQuick);
+
+		// تشغيل الجزء الناعم (الوضع 2 أو الوضع 3)
+		if (active && (mode == 2 || mode == 3) && allowAim)
+			ApplyPracticeAim(frametime, viewangles, activeRadius);
 
 		VectorCopy(viewangles, cmd->viewangles);
 		VectorCopy(viewangles, oldangles);
 
 		if (allowAim)
 		{
-			// تشغيل الوضع 1 (Silent Magnet)
-			if (mode == 1)
+			// تشغيل الجزء الصامت (الوضع 1 أو الوضع 3)
+			if (mode == 1 || mode == 3)
 			{
 				Vector targetAngles;
-				if (GetMagnetTargetAngles(viewangles, targetAngles))
+				if (GetMagnetTargetAngles(viewangles, targetAngles, activeRadius))
 				{
 					VectorCopy(targetAngles, cmd->viewangles);
 				}
