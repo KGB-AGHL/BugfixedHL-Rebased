@@ -621,13 +621,14 @@ void CL_AdjustAngles(float frametime, float *viewangles)
 #define HLW_GAUSS    9
 #define HLW_EGON     10
 
+
 static int GetCurrentWeaponId()
 {
 	CHudAmmo *pAmmo = CHudAmmo::Get();
-	if (!pAmmo || !pAmmo->m_pWeapon)
+	if (!pAmmo || !pAmmo->GetWeapon())
 		return 0;
 
-	return pAmmo->m_pWeapon->iId;
+	return pAmmo->GetWeapon()->iId;
 }
 static float GetWeaponRadius(int weaponId, bool isCrossbowQuick)
 {
