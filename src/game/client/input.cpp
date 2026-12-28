@@ -18,6 +18,7 @@
 #include "Exports.h"
 #include "cl_voice_status.h"
 #include "hud/health.h"
+#include "hud/ammo.h"
 #include "hud/menu.h"
 #include "hud/spectator.h"
 
@@ -26,8 +27,6 @@
 #include "pm_defs.h"
 #include "event_api.h"
 #include "net_api.h"
-
-#include "hud/ammo.h"
 
 #include "vgui/client_viewport.h"
 
